@@ -94,6 +94,28 @@ final class OrderingTest extends TestCase {
 		return array( $sessions, $films );
 	}
 
+	public function test_film_loop_loads_screenings_together(): void {
+		list( $sessions, $films ) = $this->programme_of(
+			array(
+				'one' => '2026-08-02T16:30:00',
+				'two' => '2026-08-03T16:30:00',
+			)
+		);
+		$this->arrange_programme( $sessions, $films );
+		$this->sync_at();
+		wp_cache_flush();
+		$loop = new \WP_Query( array( 'post_type' => ContentModel::FILM ) );
+		$this->assertSame( 2, $loop->post_count );
+		while ( $loop->have_posts() ) {
+			$loop->the_post();
+			$before = get_num_queries();
+			$rows   = \Veezi\WordPress\Presentation\Screening::for_film( get_the_ID() );
+			$this->assertSame( $before, get_num_queries() );
+			$this->assertCount( 1, $rows );
+			$this->assertSame( get_the_ID(), (int) get_post_meta( $rows[0]->post_id, ContentModel::SESSION_FILM, true ) );
+		}
+	}
+
 	public function test_films_come_out_in_the_order_they_next_screen(): void {
 		list( $sessions, $films ) = $this->programme_of(
 			array(
@@ -307,7 +329,20 @@ final class OrderingTest extends TestCase {
 
 		$this->assertSame( array( 'Showing', 'Gone' ), $this->films_in_menu_order() );
 		$this->assertSame( 1, (int) get_post_field( 'menu_order', $this->film_record( 'showing' ) ) );
-		$this->assertSame( 2, (int) get_post_field( 'menu_order', $this->film_record( 'gone' ) ) );
+		$gone = $this->film_record( 'gone' );
+		$rank = (int) get_post_field( 'menu_order', $gone );
+		$this->assertGreaterThan( 1, $rank );
+
+		list( $sessions, $films ) = $this->programme_of(
+			array(
+				'showing' => '2026-09-05T16:30:00',
+				'new'     => '2026-09-06T16:30:00',
+			)
+		);
+		$this->arrange_programme( $sessions, $films );
+		$this->sync_at( '2026-09-01 00:00:00' );
+		$this->assertSame( $rank, (int) get_post_field( 'menu_order', $gone ) );
+		$this->assertSame( array( 'Showing', 'New', 'Gone' ), $this->films_in_menu_order() );
 	}
 
 	/**

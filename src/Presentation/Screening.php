@@ -33,6 +33,88 @@ defined( 'ABSPATH' ) || exit;
  */
 final class Screening {
 
+	/** @var array<int,int[]> Session IDs grouped for the current film grid, cleared at loop end. */
+	private static array $by_film = array();
+
+	/**
+	 * Prime linked records in one pass for a grid.
+	 *
+	 * @param \WP_Query $query The loop about to render.
+	 */
+	public static function prime_grid( \WP_Query $query ): void {
+		if ( $query->post_count < 2 || ! ( ( $query->posts[0] ?? null ) instanceof \WP_Post ) || ! in_array( $query->get( 'post_type' ), array( ContentModel::SESSION, ContentModel::FILM ), true ) ) {
+			return;
+		}
+
+		$ids = wp_list_pluck( $query->posts, 'ID' );
+		if ( ContentModel::SESSION === $query->get( 'post_type' ) ) {
+			update_meta_cache( 'post', $ids );
+			$films = array();
+			foreach ( $ids as $id ) {
+				$films[] = (int) get_post_meta( $id, ContentModel::SESSION_FILM, true );
+			}
+			$films = array_unique( array_filter( $films ) );
+			_prime_post_caches( $films );
+			self::prime_posters( $films );
+			return;
+		}
+
+		self::prime_posters( $ids );
+		self::$by_film = array_fill_keys( $ids, array() );
+		foreach ( self::session_ids( $ids ) as $id ) {
+			$film                     = (int) get_post_meta( $id, ContentModel::SESSION_FILM, true );
+			self::$by_film[ $film ][] = $id;
+		}
+	}
+
+	/**
+	 * @param int[] $films Film IDs in this grid.
+	 */
+	private static function prime_posters( array $films ): void {
+		$images = array_filter( array_map( 'get_post_thumbnail_id', $films ) );
+		if ( $images ) {
+			_prime_post_caches( array_unique( $images ), false );
+		}
+	}
+
+	/** Release the grid snapshot before another loop runs. */
+	public static function clear_grid(): void {
+		self::$by_film = array();
+	}
+
+	/**
+	 * @param int[] $ids Films being rendered.
+	 * @return int[] Published screenings in display order.
+	 */
+	private static function session_ids( array $ids ): array {
+		$found = get_posts(
+			array(
+				'post_type'                   => ContentModel::SESSION,
+				'post_status'                 => 'publish',
+				'numberposts'                 => -1,
+				'fields'                      => 'ids',
+				'orderby'                     => array(
+					'menu_order' => 'ASC',
+					'ID'         => 'ASC',
+				),
+				// phpcs:ignore WordPress.DB.SlowDBQuery -- One lookup for the entire grid.
+				'meta_query'                  => array(
+					array(
+						'key'     => ContentModel::SESSION_FILM,
+						'value'   => $ids,
+						'compare' => 'IN',
+					),
+				),
+				ContentModel::EVERY_SCREENING => true,
+			)
+		);
+
+		if ( $found ) {
+			update_meta_cache( 'post', $found );
+		}
+		return $found;
+	}
+
 	private function __construct(
 		public readonly int $post_id,
 		public readonly int $starts_at,
@@ -103,29 +185,10 @@ final class Screening {
 			return array();
 		}
 
-		// Matched on the film relation, which is a lookup by meta value — the
-		// thing the standards warn about on a page a visitor loads. It is the
-		// right shape here: the key is indexed, a cinema's whole forward
-		// programme is a few dozen rows, and avoiding it would mean a second
-		// copy of the relation for the sync to keep in step.
-		// phpcs:disable WordPress.DB.SlowDBQuery
-		$found = get_posts(
-			array(
-				'post_type'                   => ContentModel::SESSION,
-				'post_status'                 => 'publish',
-				'numberposts'                 => $limit > 0 ? $limit : -1,
-				'fields'                      => 'ids',
-				'orderby'                     => array(
-					'menu_order' => 'ASC',
-					'ID'         => 'ASC',
-				),
-				'meta_key'                    => ContentModel::SESSION_FILM,
-				'meta_value'                  => (string) $film_post,
-
-				ContentModel::EVERY_SCREENING => true,
-			)
-		);
-		// phpcs:enable WordPress.DB.SlowDBQuery
+		$found = self::$by_film[ $film_post ] ?? self::session_ids( array( $film_post ) );
+		if ( $limit > 0 ) {
+			$found = array_slice( $found, 0, $limit );
+		}
 
 		$screenings = array();
 

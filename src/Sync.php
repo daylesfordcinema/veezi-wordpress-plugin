@@ -33,6 +33,8 @@ defined( 'ABSPATH' ) || exit;
  */
 final class Sync {
 
+	public const PROFILE = 'veezi_sync_profile';
+
 	public function __construct(
 		private readonly Client $client,
 		private readonly Settings $settings = new Settings()
@@ -85,7 +87,21 @@ final class Sync {
 		return $result;
 	}
 
+	/** PHP worker time, including system calls, where the host exposes it. */
+	private static function cpu_ms(): ?float {
+		$usage = function_exists( 'getrusage' ) ? getrusage() : false;
+		if ( ! isset( $usage['ru_utime.tv_sec'], $usage['ru_stime.tv_sec'], $usage['ru_utime.tv_usec'], $usage['ru_stime.tv_usec'] ) ) {
+			return null;
+		}
+
+		return ( $usage['ru_utime.tv_sec'] + $usage['ru_stime.tv_sec'] ) * 1000
+			+ ( $usage['ru_utime.tv_usec'] + $usage['ru_stime.tv_usec'] ) / 1000;
+	}
+
 	private function fetch_and_publish( DateTimeImmutable $now ): SyncResult {
+		$cpu        = self::cpu_ms();
+		$started    = hrtime( true );
+		$queries    = get_num_queries();
 		$connection = $this->client->check_connection();
 
 		if ( ! $connection->is_success() ) {
@@ -110,7 +126,24 @@ final class Sync {
 			$this->settings->now_showing_days()
 		);
 
-		( new Repository( $zone ) )->store( $programme );
+		$posters    = new PosterLibrary();
+		$repository = new Repository( $zone, $posters );
+		$repository->store( $programme );
+		$posters->schedule_pending();
+		$finished = self::cpu_ms();
+
+		update_option(
+			self::PROFILE,
+			array(
+				'cpu_ms'      => null === $cpu || null === $finished ? null : (int) round( $finished - $cpu ),
+				'duration_ms' => (int) round( ( hrtime( true ) - $started ) / 1e6 ),
+				'peak_mib'    => round( memory_get_peak_usage( true ) / 1048576, 1 ),
+				'queries'     => get_num_queries() - $queries,
+				'writes'      => $repository->post_writes(),
+				'imported'    => $posters->imported(),
+			),
+			false
+		);
 
 		return SyncResult::completed(
 			$now,

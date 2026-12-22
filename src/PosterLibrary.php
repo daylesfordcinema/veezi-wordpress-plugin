@@ -28,6 +28,57 @@ defined( 'ABSPATH' ) || exit;
  */
 final class PosterLibrary {
 
+	public const HOOK  = 'veezi_import_poster';
+	public const QUEUE = 'veezi_pending_posters';
+
+	private array $pending  = array();
+	private bool $attempted = false;
+	private int $imported   = 0;
+
+	public function imported(): int {
+		return $this->imported;
+	}
+
+	/** Each successful programme replaces any stale jobs from the last one. */
+	public function schedule_pending(): void {
+		update_option( self::QUEUE, $this->pending, false );
+		self::schedule_next();
+	}
+
+	private static function schedule_next(): void {
+		if ( get_option( self::QUEUE ) && ! wp_next_scheduled( self::HOOK ) ) {
+			wp_schedule_single_event( time() + MINUTE_IN_SECONDS, self::HOOK );
+		}
+	}
+
+	public static function run_batch(): void {
+		$lock = SyncLock::acquire();
+		if ( ! $lock ) {
+			self::schedule_next();
+			return;
+		}
+
+		try {
+			$jobs = get_option( self::QUEUE, array() );
+			if ( ! $jobs ) {
+				return;
+			}
+			$id   = array_key_first( $jobs );
+			$film = Film::from_payload( $jobs[ $id ] );
+			if ( $film && ContentModel::FILM === get_post_type( $id )
+				&& get_post_meta( $id, ContentModel::FILM_ID, true ) === $film->id ) {
+				( new self() )->attach( $id, $film );
+			}
+
+			// Failed downloads are retried from fresh data at the next sync.
+			unset( $jobs[ $id ] );
+			update_option( self::QUEUE, $jobs, false );
+		} finally {
+			$lock->release();
+			self::schedule_next();
+		}
+	}
+
 	/**
 	 * Long enough for a five-megabyte image on an unhurried connection, short
 	 * enough that a media server having a bad afternoon does not hold a
@@ -61,7 +112,19 @@ final class PosterLibrary {
 		$poster = $this->already_here( $film->poster_url );
 
 		if ( 0 === $poster ) {
-			$poster = $this->import( $film_post, $film );
+			if ( $this->attempted ) {
+				$this->pending[ $film_post ] = array(
+					'Id'            => $film->id,
+					'Title'         => $film->title,
+					'FilmPosterUrl' => $film->poster_url,
+				);
+				return;
+			}
+			$this->attempted = true;
+			$poster          = $this->import( $film_post, $film );
+			if ( $poster ) {
+				++$this->imported;
+			}
 		}
 
 		if ( 0 !== $poster ) {
@@ -181,17 +244,25 @@ final class PosterLibrary {
 		// The title is slashed on the way in because media_handle_sideload
 		// passes it straight to wp_insert_post, which unslashes what it is
 		// given. Unslashed, a title containing a backslash loses it.
-		$poster = media_handle_sideload(
-			array(
-				'name'     => $name,
-				'tmp_name' => $downloaded,
-			),
-			$film_post,
-			wp_slash( $film->title )
+		$sizes = static fn ( array $registered ): array => array_intersect_key(
+			$registered,
+			array_flip( array( 'thumbnail', 'medium', ContentModel::POSTER_SIZE ) )
 		);
-
-		if ( null !== $recompress ) {
-			remove_filter( 'image_editor_output_format', $recompress );
+		add_filter( 'intermediate_image_sizes_advanced', $sizes );
+		try {
+			$poster = media_handle_sideload(
+				array(
+					'name'     => $name,
+					'tmp_name' => $downloaded,
+				),
+				$film_post,
+				wp_slash( $film->title )
+			);
+		} finally {
+			remove_filter( 'intermediate_image_sizes_advanced', $sizes );
+			if ( null !== $recompress ) {
+				remove_filter( 'image_editor_output_format', $recompress );
+			}
 		}
 
 		return is_wp_error( $poster ) ? 0 : (int) $poster;

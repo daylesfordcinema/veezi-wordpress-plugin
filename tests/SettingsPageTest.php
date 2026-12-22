@@ -215,6 +215,16 @@ final class SettingsPageTest extends TestCase {
 		);
 	}
 
+	public function test_settings_report_the_last_successful_sync_cost(): void {
+		$this->become_administrator();
+		$this->arrange_programme( array( $this->session_payload() ), array( $this->film_payload() ) );
+		$this->sync_at();
+		$html = $this->render( array( $this->page, 'render' ) );
+		$this->assertStringContainsString( 'PHP CPU', $html );
+		$this->assertStringContainsString( 'Post writes 2', $html );
+		$this->assertStringContainsString( 'Posters imported 1', $html );
+	}
+
 	public function test_the_screen_offers_the_switch_and_the_horizon(): void {
 		$this->become_administrator();
 

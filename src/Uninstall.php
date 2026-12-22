@@ -39,6 +39,8 @@ final class Uninstall {
 	private static function options(): array {
 		return array(
 			Settings::OPTION,
+			PosterLibrary::QUEUE,
+			Sync::PROFILE,
 			SyncLog::LAST_SUCCESS,
 			SyncLog::LAST_FAILURE,
 			SyncLock::OPTION,
@@ -54,6 +56,7 @@ final class Uninstall {
 		// restored from a backup — and an event whose hook nothing answers
 		// fires forever.
 		Schedule::clear();
+		wp_clear_scheduled_hook( PosterLibrary::HOOK );
 
 		foreach ( self::options() as $option ) {
 			delete_option( $option );
