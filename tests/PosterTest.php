@@ -8,6 +8,9 @@ declare( strict_types = 1 );
 namespace Veezi\WordPress\Tests;
 
 use Veezi\WordPress\ContentModel;
+use Veezi\WordPress\PosterLibrary;
+use Veezi\WordPress\SyncLock;
+use Veezi\WordPress\Sync;
 use Veezi\WordPress\Tests\Support\PlainGdEditor;
 use Veezi\WordPress\Tests\Support\TestCase;
 use WP_Post;
@@ -93,6 +96,62 @@ final class PosterTest extends TestCase {
 		return $this->records( 'attachment', 'inherit' );
 	}
 
+	public function test_excess_posters_run_one_at_a_time_and_wait_for_the_sync_lock(): void {
+		$sessions = array();
+		$films    = array();
+		for ( $i = 1; $i <= 3; ++$i ) {
+			$sessions[] = $this->session_payload(
+				array(
+					'Id'     => $i,
+					'FilmId' => "film-$i",
+				)
+			);
+			$films[]    = $this->film_payload(
+				array(
+					'Id'            => "film-$i",
+					'FilmPosterUrl' => "https://images.example.test/media/$i",
+				)
+			);
+		}
+		$this->arrange_programme( $sessions, $films );
+		$this->sync_at();
+		$this->assertSame( 1, $this->downloads() );
+		$this->assertSame( 1, get_option( Sync::PROFILE )['imported'] );
+		$this->assertCount( 2, get_option( PosterLibrary::QUEUE ) );
+
+		$lock = SyncLock::acquire();
+		$this->assertNotNull( $lock );
+		wp_clear_scheduled_hook( PosterLibrary::HOOK );
+		do_action( PosterLibrary::HOOK );
+		$this->assertSame( 1, $this->downloads() );
+		$lock->release();
+
+		foreach ( array( 2, 3 ) as $expected ) {
+			$this->assertNotFalse( wp_next_scheduled( PosterLibrary::HOOK ) );
+			wp_clear_scheduled_hook( PosterLibrary::HOOK );
+			do_action( PosterLibrary::HOOK );
+			$this->assertSame( $expected, $this->downloads() );
+			$this->assertGreaterThan( 0, $this->poster_of( "film-$expected" ) );
+		}
+		$this->assertFalse( wp_next_scheduled( PosterLibrary::HOOK ) );
+		$this->assertSame( array(), get_option( PosterLibrary::QUEUE ) );
+	}
+
+	public function test_new_programme_discards_stale_poster_jobs(): void {
+		$this->arrange_film();
+		$this->sync_at();
+		update_option(
+			PosterLibrary::QUEUE,
+			array(
+				$this->film_record( 'film-cook' ) => $this->film_payload( array( 'FilmPosterUrl' => 'https://images.example.test/media/outdated' ) ),
+			)
+		);
+		$this->sync_at();
+		do_action( PosterLibrary::HOOK );
+		$this->assertSame( 1, $this->downloads() );
+		$this->assertSame( array(), get_option( PosterLibrary::QUEUE ) );
+	}
+
 	public function test_a_synced_film_shows_its_poster(): void {
 		$this->arrange_film();
 
@@ -167,6 +226,9 @@ final class PosterTest extends TestCase {
 		$card   = wp_get_attachment_image_src( $poster, ContentModel::POSTER_SIZE );
 
 		$this->assertIsArray( $card );
+		$sizes = wp_get_attachment_metadata( $poster )['sizes'];
+		$this->assertArrayHasKey( 'thumbnail', $sizes );
+		$this->assertArrayNotHasKey( '1536x1536', $sizes );
 		$this->assertSame( 600, $card[1], 'A card image should be 600px wide.' );
 		$this->assertTrue( $card[3], 'This is the original, not a generated size.' );
 		$this->assertNotSame( wp_get_attachment_url( $poster ), $card[0] );

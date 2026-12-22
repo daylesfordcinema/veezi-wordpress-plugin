@@ -16,6 +16,8 @@ use Veezi\WordPress\Plugin;
 use Veezi\WordPress\ResponseCache;
 use Veezi\WordPress\Schedule;
 use Veezi\WordPress\Settings;
+use Veezi\WordPress\Sync;
+use Veezi\WordPress\PosterLibrary;
 use Veezi\WordPress\SyncLog;
 use Veezi\WordPress\SyncResult;
 use Veezi\WordPress\Token;
@@ -378,6 +380,21 @@ final class SettingsPage {
 		echo '</p>';
 
 		echo '<p class="description">' . esc_html( self::when_the_next_one_is_due() ) . '</p>';
+
+		$profile = get_option( Sync::PROFILE );
+		if ( $last && is_array( $profile ) ) {
+			printf(
+				/* translators: 1: duration, 2: memory, 3: queries, 4: post writes, 5: imports, 6: pending posters, 7: PHP CPU time. */
+				esc_html__( 'Last successful sync took %1$d ms. PHP CPU %7$s. Request peak %2$s MiB. SQL queries %3$d · Post writes %4$d · Posters imported %5$d · Posters pending %6$d.', 'veezi-wordpress-plugin' ),
+				(int) $profile['duration_ms'],
+				esc_html( (string) $profile['peak_mib'] ),
+				(int) $profile['queries'],
+				(int) $profile['writes'],
+				(int) $profile['imported'],
+				count( (array) get_option( PosterLibrary::QUEUE, array() ) ),
+				isset( $profile['cpu_ms'] ) ? esc_html( $profile['cpu_ms'] . ' ms' ) : esc_html__( 'unavailable', 'veezi-wordpress-plugin' )
+			);
+		}
 
 		$this->render_action( self::SYNC_ACTION, __( 'Sync now', 'veezi-wordpress-plugin' ), 'veezi-sync-now' );
 	}

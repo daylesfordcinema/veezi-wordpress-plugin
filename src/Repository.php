@@ -45,6 +45,12 @@ defined( 'ABSPATH' ) || exit;
  */
 final class Repository {
 
+	private int $post_writes = 0;
+
+	public function post_writes(): int {
+		return $this->post_writes;
+	}
+
 	public function __construct(
 		private readonly DateTimeZone $zone,
 		private readonly PosterLibrary $posters = new PosterLibrary()
@@ -146,13 +152,13 @@ final class Repository {
 			)
 		);
 
-		wp_set_object_terms( $post_id, $film->genres, ContentModel::GENRE );
-		wp_set_object_terms(
+		$this->set_terms( $post_id, $film->genres, ContentModel::GENRE );
+		$this->set_terms(
 			$post_id,
 			'' === $film->classification ? array() : array( $film->classification ),
 			ContentModel::CLASSIFICATION
 		);
-		wp_set_object_terms(
+		$this->set_terms(
 			$post_id,
 			$this->listings( $programme->is_now_showing( $film->id ), $coming_soon ),
 			ContentModel::LISTING
@@ -161,6 +167,26 @@ final class Repository {
 		$this->posters->attach( $post_id, $film );
 
 		return $post_id;
+	}
+
+	/**
+	 * Compare against the relationships primed by index(). Even identical
+	 * assignments invalidate WordPress's shared term query cache.
+	 *
+	 * @param int    $id       Post ID.
+	 * @param array  $wanted   Term names or IDs.
+	 * @param string $taxonomy Taxonomy.
+	 */
+	private function set_terms( int $id, array $wanted, string $taxonomy ): void {
+		$current = get_the_terms( $id, $taxonomy );
+		$field   = is_int( $wanted[0] ?? null ) ? 'term_id' : 'name';
+		$actual  = is_array( $current ) ? wp_list_pluck( $current, $field ) : array();
+		sort( $actual );
+		sort( $wanted );
+
+		if ( $actual !== $wanted ) {
+			wp_set_object_terms( $id, $wanted, $taxonomy );
+		}
 	}
 
 	/**
@@ -276,15 +302,23 @@ final class Repository {
 			)
 		);
 
-		$date    = ContentModel::session_date_term( $session->starts_at, $this->zone );
-		$weekday = ContentModel::session_weekday_term( $session->starts_at, $this->zone );
+		$local = $session->starts_at->setTimezone( $this->zone );
+		foreach ( array(
+			ContentModel::SESSION_DATE    => $local->format( 'Y-m-d' ),
+			ContentModel::SESSION_WEEKDAY => strtolower( $local->format( 'l' ) ),
+		) as $taxonomy => $slug ) {
+			$current = get_the_terms( $post_id, $taxonomy );
+			if ( is_array( $current ) && array( $slug ) === wp_list_pluck( $current, 'slug' ) ) {
+				continue;
+			}
 
-		if ( $date > 0 ) {
-			wp_set_object_terms( $post_id, array( $date ), ContentModel::SESSION_DATE );
-		}
+			$term = ContentModel::SESSION_DATE === $taxonomy
+				? ContentModel::session_date_term( $local, $this->zone )
+				: ContentModel::session_weekday_term( $local, $this->zone );
 
-		if ( $weekday > 0 ) {
-			wp_set_object_terms( $post_id, array( $weekday ), ContentModel::SESSION_WEEKDAY );
+			if ( $term > 0 ) {
+				wp_set_object_terms( $post_id, array( $term ), $taxonomy );
+			}
 		}
 	}
 
@@ -313,6 +347,10 @@ final class Repository {
 		}
 
 		foreach ( $dates as $date ) {
+			if ( $date->count > 0 ) {
+				continue;
+			}
+
 			$sessions = get_objects_in_term( $date->term_id, ContentModel::SESSION_DATE );
 
 			if ( ! is_wp_error( $sessions ) && array() === $sessions ) {
@@ -350,7 +388,9 @@ final class Repository {
 
 		foreach ( $this->index( ContentModel::SESSION, ContentModel::SESSION_ID ) as $upstream_id => $post_id ) {
 			if ( ! isset( $listed[ (int) $upstream_id ] ) ) {
-				wp_delete_post( $post_id, true );
+				if ( wp_delete_post( $post_id, true ) ) {
+					++$this->post_writes;
+				}
 			}
 		}
 
@@ -362,18 +402,12 @@ final class Repository {
 				continue;
 			}
 
-			// Ranked on past the films that are still showing, rather than left
-			// holding whichever position it had when its season ended — which
-			// would otherwise be position 1, shared with whatever is showing
-			// first now. Their order among themselves is the order they were
-			// first synced in: arbitrary, but the same on every run, which is
-			// what stops this rewriting ranks for ever.
-			++$rank;
-
-			$film = array(
-				'post_type'  => ContentModel::FILM,
-				'menu_order' => $rank,
-			);
+			// Keep an existing archive rank until it collides with the active
+			// programme. Retire that film once, even as the programme grows.
+			$film = array( 'post_type' => ContentModel::FILM );
+			if ( (int) get_post_field( 'menu_order', $post_id ) <= $rank ) {
+				$film['menu_order'] = 2147483647;
+			}
 
 			// A film published only because it was announced, and then dropped
 			// from the schedule altogether, is an announcement of something
@@ -386,7 +420,7 @@ final class Repository {
 
 			$this->upsert( $post_id, $film );
 
-			wp_set_object_terms( $post_id, array(), ContentModel::LISTING );
+			$this->set_terms( $post_id, array(), ContentModel::LISTING );
 			$this->write_meta(
 				$post_id,
 				array(
@@ -413,7 +447,12 @@ final class Repository {
 
 		$created = wp_insert_post( wp_slash( $post ), true );
 
-		return is_wp_error( $created ) ? 0 : (int) $created;
+		if ( is_wp_error( $created ) ) {
+			return 0;
+		}
+
+		++$this->post_writes;
+		return (int) $created;
 	}
 
 	/**
@@ -472,7 +511,9 @@ final class Repository {
 		foreach ( array( 'post_title', 'post_content', 'post_status', 'menu_order' ) as $field ) {
 			if ( array_key_exists( $field, $post ) && (string) $existing->$field !== (string) $post[ $field ] ) {
 				$post['ID'] = $post_id;
-				wp_update_post( wp_slash( $post ) );
+				if ( wp_update_post( wp_slash( $post ) ) ) {
+					++$this->post_writes;
+				}
 
 				return;
 			}
@@ -534,7 +575,9 @@ final class Repository {
 			return array();
 		}
 
+		_prime_post_caches( $post_ids, false, false );
 		update_meta_cache( 'post', $post_ids );
+		update_object_term_cache( $post_ids, $post_type );
 
 		$index = array();
 

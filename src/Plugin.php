@@ -83,6 +83,9 @@ final class Plugin {
 		add_action( 'init', array( ContentModel::class, 'flush_rewrites_when_stale' ), 20 );
 		add_action( 'init', array( Schedule::class, 'ensure' ) );
 		add_action( 'pre_get_posts', array( ContentModel::class, 'hide_screenings_that_have_started' ) );
+		add_action( 'loop_start', array( Presentation\Screening::class, 'prime_grid' ) );
+		add_action( 'loop_end', array( Presentation\Screening::class, 'clear_grid' ) );
+		add_action( PosterLibrary::HOOK, array( PosterLibrary::class, 'run_batch' ) );
 		add_action( Schedule::HOOK, array( $this, 'sync_on_schedule' ) );
 		add_action( 'admin_init', array( $this->settings, 'register' ) );
 
@@ -126,6 +129,8 @@ final class Plugin {
 	 */
 	public static function deactivate(): void {
 		Schedule::clear();
+		wp_clear_scheduled_hook( PosterLibrary::HOOK );
+		delete_option( PosterLibrary::QUEUE );
 		delete_option( ContentModel::REWRITES_VERSION );
 		flush_rewrite_rules( false );
 	}

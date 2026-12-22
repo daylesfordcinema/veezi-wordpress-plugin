@@ -348,7 +348,6 @@ to publish — or take back — straight away.
 ## Keeping it up to date
 
 A sync runs **hourly** on WordPress's cron, so nobody has to remember anything.
-Hourly is more often than a cinema's programme changes and costs almost nothing.
 
 **Settings → Veezi** shows when the programme last synced and what that run did,
 when the next one is due, and has a **Sync now** button for the last-minute
@@ -357,6 +356,12 @@ minutes later, rather than at the top of the hour.
 
 Only one sync runs at a time. Anything arriving while one is going stands aside,
 which isn't a failure and isn't reported as one.
+
+The Programme section reports the last successful sync's elapsed time, PHP CPU
+time (where available), peak PHP memory for the request, SQL queries, film and
+session post writes, and posters imported during that sync. Post writes count
+creates, updates and deletes of the posts themselves. Metadata and taxonomy
+changes can occur separately. The pending poster count updates as cron runs.
 
 ### If Veezi is unreachable
 
@@ -402,8 +407,11 @@ feel:
   eight megabytes per page view. Sideloaded and sized, the same nine cards come to
   about 800KB.
 
-WordPress makes its own sizes from it, including `veezi-poster` at 600px wide,
-which is what the templates ask for.
+New poster imports generate thumbnail, medium and `veezi-poster` (up to
+600 × 900) sizes. A sync attempts one new download. Additional posters appear
+gradually as WordPress runs the `veezi_import_poster` cron event, one image
+per event, scheduled at least a minute apart. Hosts running selected cron hooks
+must run this hook too. The next programme sync retries missing artwork.
 
 A sync running hourly re-downloads nothing — artwork is matched on Veezi's own
 media reference, so a poster that changes twice a year is fetched twice a year. A

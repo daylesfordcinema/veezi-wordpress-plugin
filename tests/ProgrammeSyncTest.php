@@ -23,6 +23,17 @@ use Veezi\WordPress\Tests\Support\TestCase;
  */
 final class ProgrammeSyncTest extends TestCase {
 
+	public function test_unchanged_sync_does_not_reassign_terms_or_update_posts(): void {
+		$this->arrange_programme( array( $this->session_payload() ), array( $this->film_payload() ) );
+		$this->sync_at();
+		$before = did_action( 'set_object_terms' );
+		$this->sync_at();
+		$this->assertSame( $before, did_action( 'set_object_terms' ) );
+		$profile = get_option( \Veezi\WordPress\Sync::PROFILE );
+		$this->assertSame( 0, $profile['writes'] );
+		$this->assertGreaterThan( 0, $profile['queries'] );
+	}
+
 	public function test_a_sync_creates_one_record_per_film_and_one_per_session(): void {
 		$this->arrange_programme(
 			array(

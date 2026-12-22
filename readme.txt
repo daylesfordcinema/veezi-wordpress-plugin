@@ -4,7 +4,7 @@ Tags: cinema, veezi, showtimes, film, elementor
 Requires at least: 6.5
 Tested up to: 7.0
 Requires PHP: 8.2
-Stable tag: 0.6.0
+Stable tag: 0.7.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -139,6 +139,11 @@ Settings → Veezi shows when the programme last synced and what that run did, w
 the next one is due, and has a "Sync now" button for the last-minute change. Only
 one sync runs at a time; anything arriving while one is going stands aside.
 
+The Programme section shows sync duration, PHP CPU time where available,
+request peak memory, queries, post writes and poster imports. Each sync attempts
+one new poster download. WordPress cron picks up additional posters one at a
+time through veezi_import_poster. The settings page shows how many are waiting.
+
 = If Veezi is unreachable =
 
 An outage at the ticketing provider does not blank the website. Every feed is
@@ -235,6 +240,13 @@ The plugin's README has the snippet.
 No — the next sync will write over your changes. Change it in Veezi instead.
 
 == Changelog ==
+
+= 0.7.0 =
+* Reduced taxonomy updates and historical film writes during sync.
+* Batched film and session lookups for Elementor grids.
+* Limited poster resizing and moved additional downloads to the
+  veezi_import_poster cron hook after the first download per sync.
+* Added sync performance and pending poster counts to Settings → Veezi.
 
 = 0.6.0 =
 * Added: an optional calendar-day cutoff for the Now Showing film grid. Existing
